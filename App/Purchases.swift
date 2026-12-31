@@ -21,8 +21,22 @@ import SwiftUI
                 guard let self else { break }
                 switch result {
                 case .verified(let transaction) where transaction.productID == Self.removeAdsID:
+                    if transaction.productType == .nonConsumable {
+                        if transaction.revocationDate != nil {
+                            self.adFree = false
+                            self.entitlementChecked = false
+                        } else {
+                            self.adFree = true
+                            self.entitlementChecked = true
+                        }
+                    }
                     await self.refresh()
                     await transaction.finish()
+                    if transaction.revocationDate != nil && !self.adFree {
+                        self.status = "Your ad-free purchase was refunded or revoked."
+                    } else if self.adFree {
+                        self.status = "Advertising removed. Enjoy your studio!"
+                    }
                 case .unverified(let transaction, _) where transaction.productID == Self.removeAdsID:
                     // An unverified purchase never grants an entitlement or permits ads.
                     self.entitlementChecked = false
@@ -85,6 +99,10 @@ import SwiftUI
                 switch result {
                 case .verified(let transaction)
                     where transaction.productID == Self.removeAdsID && transaction.productType == .nonConsumable:
+                    if transaction.revocationDate == nil {
+                        adFree = true
+                        entitlementChecked = true
+                    }
                     await refresh()
                     await transaction.finish()
                     status = adFree ? "Advertising removed. Enjoy your studio!" : "Purchase received. Please restore if it has not appeared."
