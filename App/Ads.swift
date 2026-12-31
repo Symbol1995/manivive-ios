@@ -93,7 +93,11 @@ import UserMessagingPlatform
         UserDefaults.standard.set(0, forKey: "gad_has_consent_for_cookies")
         if !started {
             // Limited ads disable identifier-dependent features. UMP still determines lawful delivery.
-            MobileAds.shared.requestConfiguration.setPublisherFirstPartyIDEnabled(false)
+            let configuration = MobileAds.shared.requestConfiguration
+            configuration.setPublisherFirstPartyIDEnabled(false)
+            configuration.maxAdContentRating = GADMaxAdContentRating.general
+            configuration.publisherPrivacyPersonalizationState = .disabled
+            configuration.coarseLocationCollectionEnabled = false
             MobileAds.shared.start(completionHandler:nil)
             started=true
         }
