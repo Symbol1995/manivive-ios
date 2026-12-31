@@ -1,0 +1,8 @@
+.build/
+DerivedData/
+*.xcodeproj/
+*.xcuserstate
+*.p8
+*.p12
+*.mobileprovision
+.env
