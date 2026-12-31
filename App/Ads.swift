@@ -1,11 +1,49 @@
 import SwiftUI
+import StoreKit
 import GoogleMobileAds
 import UserMessagingPlatform
 
 @MainActor final class Ads: NSObject, ObservableObject, FullScreenContentDelegate {
-    static let bannerID="ca-app-pub-3940256099942544/2435281174"
-    static let interstitialID="ca-app-pub-3940256099942544/4411468910"
-    static let rewardedID="ca-app-pub-3940256099942544/1712485313"
+    private static let sampleAppID = "ca-app-pub-3940256099942544~1458002511"
+    private static let releaseAppID = "ca-app-pub-7744346422044001~4317068114"
+    private static var configuredAppID: String { Bundle.main.object(forInfoDictionaryKey:"GADApplicationIdentifier") as? String ?? "" }
+    static var bannerID: String {
+        #if DEBUG
+        return "ca-app-pub-3940256099942544/2435281174"
+        #else
+        return "ca-app-pub-7744346422044001/3831505462"
+        #endif
+    }
+    private static var interstitialID: String {
+        #if DEBUG
+        return "ca-app-pub-3940256099942544/4411468910"
+        #else
+        return "ca-app-pub-7744346422044001/3480151671"
+        #endif
+    }
+    private static var rewardedID: String {
+        #if DEBUG
+        return "ca-app-pub-3940256099942544/1712485313"
+        #else
+        return "ca-app-pub-7744346422044001/5302846727"
+        #endif
+    }
+    private static func adBuildAllowed() async -> Bool {
+        #if DEBUG
+        return configuredAppID == sampleAppID
+        #else
+        guard configuredAppID == releaseAppID,
+              (Bundle.main.object(forInfoDictionaryKey:"ManiViveProductionAdsEnabled") as? String) == "YES" else { return false }
+        do {
+            if case .verified(let transaction) = try await AppTransaction.shared,
+               transaction.environment == .production,
+               transaction.bundleID == Bundle.main.bundleIdentifier {
+                return true
+            }
+        } catch { }
+        return false
+        #endif
+    }
     @Published private(set) var ready=false
     @Published private(set) var rewardReady=false
     @Published private(set) var privacyRequired=false
@@ -13,33 +51,48 @@ import UserMessagingPlatform
     private var rewarded:RewardedAd?
     private var pacing=AdPacing()
     private var started=false
-    private var consentInProgress=false
     private var adult=false
     private var pro=false
+    private var generation = UUID()
+    private var verifiedAdBuild = false
+    private func clearAds() {
+        ready=false; rewardReady=false; interstitial=nil; rewarded=nil
+    }
     func configure(adult:Bool,pro:Bool) async {
         self.adult=adult;self.pro=pro
-        guard adult,!pro else { ready=false;rewardReady=false;interstitial=nil;rewarded=nil;return }
-        if consentInProgress {return}
-        if started,ConsentInformation.shared.canRequestAds { ready=true;await preload();return }
-        consentInProgress=true
-        defer { consentInProgress=false }
+        generation=UUID()
+        let attempt=generation
+        clearAds()
+        guard adult,!pro else {return}
+        verifiedAdBuild=false
+        guard await Self.adBuildAllowed(),generation==attempt,self.adult,!self.pro,!Task.isCancelled else {return}
+        verifiedAdBuild=true
         let params=RequestParameters()
         params.isTaggedForUnderAgeOfConsent=false
         do {
             try await ConsentInformation.shared.requestConsentInfoUpdate(with:params)
+            guard generation==attempt,self.adult,!self.pro,!Task.isCancelled else {return}
             try await ConsentForm.loadAndPresentIfRequired(from:nil)
-        } catch { }
+        } catch { return }
+        guard generation==attempt,self.adult,!self.pro,!Task.isCancelled else {return}
         privacyRequired=ConsentInformation.shared.privacyOptionsRequirementStatus == .required
-        guard adult,!pro,self.adult,!self.pro,ConsentInformation.shared.canRequestAds else { return }
-        if !started { MobileAds.shared.start(completionHandler:nil);started=true }
+        guard ConsentInformation.shared.canRequestAds else {return}
+        if !started {
+            MobileAds.shared.requestConfiguration.setPublisherFirstPartyIDEnabled(false)
+            MobileAds.shared.start(completionHandler:nil)
+            started=true
+        }
         ready=true
         await preload()
     }
     func privacy() async {
-        do { try await ConsentForm.presentPrivacyOptionsForm(from:nil) } catch {}
-        ready=adult && !pro && ConsentInformation.shared.canRequestAds
-        if !ready { rewardReady=false;interstitial=nil;rewarded=nil }
-        else { await preload() }
+        guard verifiedAdBuild else {return}
+        let attempt = generation
+        clearAds()
+        do { try await ConsentForm.presentPrivacyOptionsForm(from:nil) } catch {return}
+        guard generation==attempt,adult,!pro,ConsentInformation.shared.canRequestAds else {return}
+        ready=true
+        await preload()
     }
     static func request() -> Request {
         let r=Request(), extra=Extras()
@@ -48,17 +101,28 @@ import UserMessagingPlatform
         return r
     }
     func preload() async {
-        guard ready,adult,!pro else { return }
-        if interstitial==nil { interstitial=try? await InterstitialAd.load(with:Self.interstitialID,request:Self.request());interstitial?.fullScreenContentDelegate=self }
-        if rewarded==nil { rewarded=try? await RewardedAd.load(with:Self.rewardedID,request:Self.request());rewarded?.fullScreenContentDelegate=self }
+        guard ready,verifiedAdBuild,adult,!pro,ConsentInformation.shared.canRequestAds else { return }
+        let attempt=generation
+        if interstitial==nil {
+            let loaded=try? await InterstitialAd.load(with:Self.interstitialID,request:Self.request())
+            guard generation==attempt,ready,adult,!pro else {return}
+            interstitial=loaded
+            interstitial?.fullScreenContentDelegate=self
+        }
+        if rewarded==nil {
+            let loaded=try? await RewardedAd.load(with:Self.rewardedID,request:Self.request())
+            guard generation==attempt,ready,adult,!pro else {return}
+            rewarded=loaded
+            rewarded?.fullScreenContentDelegate=self
+        }
         rewardReady=rewarded != nil && ready
     }
     func completedDesign() {
-        guard ready,adult,!pro,pacing.recordCompletion(),let ad=interstitial else { return }
+        guard ready,verifiedAdBuild,adult,!pro,ConsentInformation.shared.canRequestAds,pacing.recordCompletion(),let ad=interstitial else { return }
         pacing.didPresent();interstitial=nil;ad.present(from:nil)
     }
     func reward(_ earned:@escaping()->Void) {
-        guard ready,adult,!pro,let ad=rewarded else { return }
+        guard ready,verifiedAdBuild,adult,!pro,ConsentInformation.shared.canRequestAds,let ad=rewarded else { return }
         rewarded=nil;rewardReady=false
         ad.present(from:nil,userDidEarnRewardHandler:earned)
     }

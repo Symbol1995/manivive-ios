@@ -65,7 +65,7 @@ struct AdPacing {
     var last: Date?
     mutating func recordCompletion(now: Date = Date()) -> Bool {
         completed += 1
-        return completed >= 4 && (last.map{ now.timeIntervalSince($0) >= 300 } ?? true)
+        return completed >= 4 && (last.map{ now.timeIntervalSince($0) >= 600 } ?? true)
     }
     mutating func didPresent(now: Date = Date()) { last = now; completed = 0 }
 }

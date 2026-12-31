@@ -18,4 +18,20 @@ jobs:
       - name: Simulator tests
         run: |
           DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(d["udid"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["name"].startswith("iPhone")))')
-          xcodebuild -scheme ManiVive -destination "platform=iOS Simulator,id=$DEVICE" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+          xcrun simctl boot "$DEVICE" || true
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl status_bar "$DEVICE" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcodebuild -scheme ManiVive -destination "platform=iOS Simulator,id=$DEVICE" -resultBundlePath "$RUNNER_TEMP/ManiVive.xcresult" -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO test
+      - name: Export genuine simulator UI test screenshots
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/screenshots"
+          if [ -d "$RUNNER_TEMP/ManiVive.xcresult" ]; then
+            xcrun xcresulttool export attachments --path "$RUNNER_TEMP/ManiVive.xcresult" --output-path "$RUNNER_TEMP/screenshots" || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ManiVive-simulator-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore

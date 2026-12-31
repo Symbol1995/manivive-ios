@@ -134,7 +134,10 @@ import StoreKit
         Form {
             Section("Membership"){Button("Explore ManiVive Pro"){showingPro=true};Button("Restore purchases"){Task{await purchases.restore()}};if purchases.pro{Text("Pro active")};if !purchases.status.isEmpty{Text(purchases.status)}}
             Section("Advertising"){Toggle("I am 18 or older and enable ads",isOn:$adult).onChange(of:adult){_,_ in ageAnswered=true};Text("Optional. If off, no ads are requested. Ads are configured as non-personalized. Your core studio remains available.").font(.footnote);if ads.privacyRequired{Button("Advertising privacy options"){Task{await ads.privacy()}}}}
-            Section("Privacy"){Text("Designs are saved on this device. No account, camera access, or photo upload is required. AI suggestions are on-device when supported. Ads may process data as described by Google consent notices.").font(.footnote)}
+            Section("Privacy"){
+                Link("Privacy policy",destination:URL(string:"https://symbol1995.github.io/manivive/privacy/")!)
+                Link("Support",destination:URL(string:"https://symbol1995.github.io/manivive/support/")!)
+                Text("Designs are saved on this device. No account, camera access, or photo upload is required. AI suggestions are on-device when supported. Ads may process data as described by Google consent notices.").font(.footnote)}
         }.navigationTitle("Settings")
     }
     private var proSheet:some View {
@@ -146,6 +149,7 @@ import StoreKit
             if purchases.products.isEmpty{Text("Subscription plans are not available yet.").foregroundStyle(Brand.muted)}
             Text("Subscriptions renew automatically unless canceled in Apple Account settings.").font(.footnote)
             Button("Restore purchases"){Task{await purchases.restore()}}
+            Link("Privacy policy",destination:URL(string:"https://symbol1995.github.io/manivive/privacy/")!)
             Link("Apple Terms of Use",destination:URL(string:"https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
             if !purchases.status.isEmpty{Text(purchases.status)}
             Button("Done"){showingPro=false}
