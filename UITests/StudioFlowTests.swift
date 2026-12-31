@@ -1,4 +1,5 @@
 import XCTest
+import StoreKitTest
 final class StudioFlowTests: XCTestCase {
     func capture(_ name:String) {
         let shot=XCTAttachment(screenshot:XCUIScreen.main.screenshot())
@@ -28,5 +29,47 @@ final class StudioFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Your next manicure, already planned."].waitForExistence(timeout:10))
         capture("04-My-designs")
         XCTAssertTrue(app.buttons["Edit"].firstMatch.waitForExistence(timeout:10))
+    }
+
+    // All purchase and refund mutations run against Xcode's local StoreKit test session.
+    // The test never signs in to an Apple Account, contacts a real purchase endpoint,
+    // or authorizes a live payment.
+    func testRemoveAdsLocalPurchaseRefundAndRelaunch() throws {
+        let config = try XCTUnwrap(Bundle(for: StudioFlowTests.self).url(forResource:"ManiVive",withExtension:"storekit"))
+        let session = try SKTestSession(contentsOf:config)
+        session.resetToDefaultState()
+        session.clearTransactions()
+        session.disableDialogs = true
+        defer { session.clearTransactions() }
+
+        let app = XCUIApplication()
+        app.launchArguments += ["-ad_age_answered","YES","-ad_age_permission","NO"]
+        app.launch()
+        let entry = app.buttons["removeAdsEntry"]
+        XCTAssertTrue(entry.waitForExistence(timeout:20));entry.tap()
+        let purchase = app.buttons["removeAdsPurchase"]
+        XCTAssertTrue(purchase.waitForExistence(timeout:30), "Local StoreKit product not loaded")
+        let label=purchase.label
+        XCTAssertTrue(label.contains("€"), "Expected EUR storefront, got \(label)")
+        XCTAssertTrue(label.contains("2,99") || label.contains("2.99"), "Expected local €2.99 price")
+        XCTAssertTrue(app.buttons["restoreAdFree"].waitForExistence(timeout:10))
+        capture("05-Remove-Ads-IAP-review")
+
+        // Use the local StoreKit test server for purchase creation, rather than tapping
+        // a real payment dialog. Transaction.updates must unlock ad-free access.
+        try session.buyProduct(productIdentifier:"com.symbol1995.manivive.removeads")
+        let active=app.descendants(matching:.any)["adFreeActive"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout:20), "Verified purchase did not unlock ad-free")
+        XCTAssertFalse(purchase.exists)
+        capture("06-Ad-free-active")
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(entry.waitForExistence(timeout:20));entry.tap()
+        XCTAssertTrue(active.waitForExistence(timeout:20), "Ownership did not persist after relaunch")
+        let transaction=try XCTUnwrap(session.allTransactions().first{$0.productIdentifier=="com.symbol1995.manivive.removeads"})
+        try session.refundTransaction(identifier:transaction.identifier)
+        XCTAssertTrue(purchase.waitForExistence(timeout:20), "Refund did not remove entitlement")
+        XCTAssertFalse(active.exists)
+        app.terminate()
     }
 }

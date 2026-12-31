@@ -18,11 +18,11 @@ import StoreKit
     @State private var prompt=""
     @State private var generating=false
     @State private var source=""
-    @State private var showingPro=false
+    @State private var showingRemoveAds=false
     @State private var shareImage:Image?
     @State private var savedMessage=""
     private var saved:[NailSet] { (try? JSONDecoder().decode([NailSet].self,from:data)) ?? [] }
-    private var palettes:[Palette] { StudioCatalog.palettes + ((purchases.pro || bonus) ? StudioCatalog.extras : []) }
+    private var palettes:[Palette] { StudioCatalog.palettes + ((purchases.adFree || bonus) ? StudioCatalog.extras : []) }
     var body: some View {
         TabView(selection:$tab) {
             NavigationStack { home }.tabItem{Label("Inspiration",systemImage:"sparkles")}.tag(0)
@@ -30,13 +30,13 @@ import StoreKit
             NavigationStack { collection }.tabItem{Label("My designs",systemImage:"heart")}.tag(2)
             NavigationStack { settings }.tabItem{Label("Settings",systemImage:"gearshape")}.tag(3)
         }.tint(Brand.rose).preferredColorScheme(.light)
-        .task(id:"\(adult)-\(purchases.pro)") { await ads.configure(adult:adult,pro:purchases.pro) }
-        .sheet(isPresented:$showingPro) { NavigationStack { proSheet } }
+        .task(id:"\(adult)-\(purchases.allowsAds)") { await ads.configure(adult:adult,purchases:purchases) }
+        .sheet(isPresented:$showingRemoveAds) { NavigationStack { removeAdsSheet } }
         .task { if !ageAnswered { showAge=true } }
         .alert("Advertising preference",isPresented:$showAge) {
             Button("I am 18+ and enable ads"){adult=true;ageAnswered=true}
             Button("Continue without ads",role:.cancel){adult=false;ageAnswered=true}
-        } message:{Text("The studio works with or without advertising. Only adults can enable non-personalized ads.")}
+        } message:{Text("The studio works with or without advertising. Only adults can opt in to limited, non-personalized ads. Your choice is optional.")}
     }
     private func title(_ text:String,_ detail:String) -> some View {
         VStack(alignment:.leading,spacing:4) {
@@ -52,7 +52,7 @@ import StoreKit
     private var home:some View {
         ScrollView {
             VStack(alignment:.leading,spacing:20) {
-                HStack { Text("M A N I V I V E").tracking(2).font(.caption.bold()).foregroundStyle(Brand.rose);Spacer();Button {showingPro=true} label:{Label("Pro",systemImage:"crown").font(.caption.bold())} }
+                HStack { Text("M A N I V I V E").tracking(2).font(.caption.bold()).foregroundStyle(Brand.rose);Spacer();Button {showingRemoveAds=true} label:{Label(purchases.adFree ? "Ad-free" : "Remove Ads",systemImage:purchases.adFree ? "checkmark.seal.fill" : "sparkles").font(.caption.bold())}.accessibilityIdentifier("removeAdsEntry") }
                 title("Make it yours.","A little inspiration. A look all your own.")
                 let today=StudioCatalog.daily()
                 card {
@@ -73,7 +73,7 @@ import StoreKit
                 }
                 Text("Palettes to try").font(.title2.bold())
                 ForEach(palettes) { p in Button {open(StudioCatalog.make(p))} label:{ HStack { VStack(alignment:.leading){Text(p.name).font(.headline);HStack(spacing:4){ForEach(p.colors,id:\.self){c in Circle().fill(Color(hex:c)).frame(width:22,height:22)}}};Spacer();Image(systemName:"arrow.up.right") }.padding(14).background(.white,in:RoundedRectangle(cornerRadius:18)) }.buttonStyle(.plain) }
-                if ads.ready && !purchases.pro { Banner().frame(width:320,height:50).frame(maxWidth:.infinity).accessibilityLabel("Advertisement") }
+                if ads.ready && adult && purchases.allowsAds { Banner().frame(width:320,height:50).frame(maxWidth:.infinity).accessibilityLabel("Advertisement") }
             }.padding(18)
         }.background(Brand.paper).foregroundStyle(Brand.ink).toolbar(.hidden,for:.navigationBar)
     }
@@ -101,13 +101,20 @@ import StoreKit
                 card {
                     Text("Color wardrobe").font(.headline)
                     ForEach(palettes){p in HStack {Text(p.name).font(.caption);Spacer();ForEach(p.colors,id:\.self){c in Menu { Button("Base color"){draft.nails[selected].base=c};Button("Accent color"){draft.nails[selected].accent=c} } label:{Circle().fill(Color(hex:c)).overlay(Circle().stroke(Brand.ink.opacity(0.18),lineWidth:1)).frame(width:28,height:28)}.accessibilityLabel("\(p.name), color \(c)")}}}
-                    if !purchases.pro && !bonus { Button("Unlock bonus palettes with a rewarded ad"){ads.reward{bonus=true}}.disabled(!ads.rewardReady).font(.footnote);Button("Explore Pro palettes"){showingPro=true}.font(.footnote) }
+                    if !purchases.adFree && !bonus {
+                        if adult && purchases.allowsAds && ads.rewardReady {
+                            Button("Watch an ad to unlock bonus palettes"){ads.reward{bonus=true}}.font(.footnote)
+                        } else {
+                            Text("Bonus palettes are available with ad-free access, or an optional reward when an ad is available.").font(.footnote).foregroundStyle(Brand.muted)
+                        }
+                        Button("Explore ad-free access"){showingRemoveAds=true}.font(.footnote)
+                    }
                 }
                 card { Text("Salon notes").font(.headline);TextField("Optional details for your nail artist",text:$draft.notes,axis:.vertical).textFieldStyle(.roundedBorder) }
                 primary("Save design"){
                     guard draft.isValid else {savedMessage="Add a design name.";return}
                     var all=saved;let fresh = !all.contains{$0.id==draft.id};all.removeAll{$0.id==draft.id};all.insert(draft,at:0)
-                    if let encoded=try? JSONEncoder().encode(all){data=encoded;savedMessage="Saved to My Designs";tab=2;if fresh{Task { try? await Task.sleep(for:.milliseconds(350));if tab==2{ads.completedDesign()} }}}
+                    if let encoded=try? JSONEncoder().encode(all){data=encoded;savedMessage="Saved to My Designs";tab=2;if fresh{Task { try? await Task.sleep(for:.milliseconds(350));if tab==2,adult,purchases.allowsAds,!showingRemoveAds{ads.completedDesign()} }}}
                 }
                 Button("Prepare salon card"){
                     let renderer=ImageRenderer(content:SalonCard(set:draft));renderer.scale=3
@@ -127,32 +134,67 @@ import StoreKit
                 Text(set.name).font(.title3.bold());NailRow(set:set,height:100)
                 HStack {Button("Edit"){draft=set;selected=0;shareImage=nil;source="";tab=1};Spacer();Button(role:.destructive){ if let encoded=try? JSONEncoder().encode(saved.filter{$0.id != set.id}){data=encoded} }label:{Label("Delete",systemImage:"trash")} }
             }}
-            if ads.ready && !purchases.pro { Banner().frame(width:320,height:50).frame(maxWidth:.infinity) }
+            if ads.ready && adult && purchases.allowsAds { Banner().frame(width:320,height:50).frame(maxWidth:.infinity) }
         }.padding(18)}.background(Brand.paper).foregroundStyle(Brand.ink).toolbar(.hidden,for:.navigationBar)
     }
     private var settings:some View {
         Form {
-            Section("Membership"){Button("Explore ManiVive Pro"){showingPro=true};Button("Restore purchases"){Task{await purchases.restore()}};if purchases.pro{Text("Pro active")};if !purchases.status.isEmpty{Text(purchases.status)}}
-            Section("Advertising"){Toggle("I am 18 or older and enable ads",isOn:$adult).onChange(of:adult){_,_ in ageAnswered=true};Text("Optional. If off, no ads are requested. Ads are configured as non-personalized. Your core studio remains available.").font(.footnote);if ads.privacyRequired{Button("Advertising privacy options"){Task{await ads.privacy()}}}}
+            Section("Ad-free access") {
+                Button(purchases.adFree ? "Ad-free details" : "Remove Ads"){showingRemoveAds=true}
+                Button("Restore purchases"){Task{await purchases.restore()}}.disabled(purchases.isBusy)
+                if purchases.adFree { Label("Ad-free active",systemImage:"checkmark.seal.fill").foregroundStyle(Brand.rose) }
+                if !purchases.status.isEmpty { Text(purchases.status) }
+            }
+            Section("Advertising"){Toggle("I am 18 or older and enable ads",isOn:$adult).disabled(purchases.adFree).onChange(of:adult){_,_ in ageAnswered=true};Text("Optional. If off, no ads are requested. Ads are limited and non-personalized when available under your privacy choices. Your core studio remains available.").font(.footnote);if ads.privacyRequired{Button("Advertising privacy options"){Task{await ads.privacy()}}}}
             Section("Privacy"){
                 Link("Privacy policy",destination:URL(string:"https://symbol1995.github.io/manivive/privacy/")!)
                 Link("Support",destination:URL(string:"https://symbol1995.github.io/manivive/support/")!)
                 Text("Designs are saved on this device. No account, camera access, or photo upload is required. AI suggestions are on-device when supported. Ads may process data as described by Google consent notices.").font(.footnote)}
         }.navigationTitle("Settings")
     }
-    private var proSheet:some View {
-        ScrollView { VStack(spacing:20) {
-            title("Make more.","ManiVive Pro")
-            Image(systemName:"crown").font(.system(size:42)).foregroundStyle(Brand.rose)
-            Text("All bonus palettes • no advertising • support the studio").multilineTextAlignment(.center)
-            ForEach(purchases.products,id:\.id){p in Button {Task{await purchases.buy(p)}}label:{VStack{Text(p.displayName).bold();Text(p.displayPrice + (p.subscription?.subscriptionPeriod.unit == .year ? " / year":" / month"))}.padding().frame(maxWidth:.infinity).background(.white,in:RoundedRectangle(cornerRadius:16))}}
-            if purchases.products.isEmpty{Text("Subscription plans are not available yet.").foregroundStyle(Brand.muted)}
-            Text("Subscriptions renew automatically unless canceled in Apple Account settings.").font(.footnote)
-            Button("Restore purchases"){Task{await purchases.restore()}}
-            Link("Privacy policy",destination:URL(string:"https://symbol1995.github.io/manivive/privacy/")!)
-            Link("Apple Terms of Use",destination:URL(string:"https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
-            if !purchases.status.isEmpty{Text(purchases.status)}
-            Button("Done"){showingPro=false}
-        }.padding(26)}.background(Brand.paper).foregroundStyle(Brand.ink).navigationTitle("Pro")
+    private var removeAdsSheet:some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:22) {
+                title("Make it yours.","Ad-free ManiVive")
+                card {
+                    Label("A quieter creative space",systemImage:"sparkles")
+                        .font(.title2.bold()).foregroundStyle(Brand.rose)
+                    Text("One purchase. No subscription.").font(.headline)
+                    Label("No banner or full-screen ads",systemImage:"checkmark.circle.fill")
+                    Label("All bonus palettes unlocked, without watching ads",systemImage:"checkmark.circle.fill")
+                    Label("Core studio features remain free",systemImage:"checkmark.circle.fill")
+                }
+                if purchases.adFree {
+                    card { Label("Ad-free active",systemImage:"checkmark.seal.fill").font(.headline).foregroundStyle(Brand.rose).accessibilityIdentifier("adFreeActive") }
+                } else if let product=purchases.product {
+                    Button { Task { await purchases.buy() } } label: {
+                        VStack(spacing:4) {
+                            Text("Remove Ads").font(.headline)
+                            Text(product.displayPrice).font(.title3.bold())
+                        }.frame(maxWidth:.infinity).padding(16).foregroundStyle(.white)
+                            .background(Brand.ink,in:RoundedRectangle(cornerRadius:16))
+                    }.buttonStyle(.plain)
+                        .accessibilityIdentifier("removeAdsPurchase")
+                        .accessibilityLabel("Remove Ads, \(product.displayPrice), one-time purchase")
+                        .disabled(!purchases.entitlementChecked || purchases.isBusy)
+                } else if purchases.isLoading {
+                    ProgressView("Loading price…")
+                } else {
+                    Text("Purchase temporarily unavailable. The studio is still free to use.").foregroundStyle(Brand.muted)
+                    Button("Check price again"){Task{await purchases.load()}}
+                }
+                if purchases.isBusy { ProgressView() }
+                Button("Restore purchases"){Task{await purchases.restore()}}
+                    .disabled(purchases.isBusy)
+                    .accessibilityIdentifier("restoreAdFree")
+                Text("Purchases are linked to your Apple Account. Restore at any time on another device using that account.").font(.footnote).foregroundStyle(Brand.muted)
+                if !purchases.status.isEmpty { Text(purchases.status).font(.footnote).foregroundStyle(Brand.ink) }
+                Link("Privacy policy",destination:URL(string:"https://symbol1995.github.io/manivive/privacy/")!)
+                Link("Apple Terms of Use",destination:URL(string:"https://www.apple.com/legal/internet-services/itunes/dev/stdeula/")!)
+            }.padding(26)
+        }.background(Brand.paper).foregroundStyle(Brand.ink)
+            .navigationTitle("Remove Ads").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement:.confirmationAction) {Button("Done"){showingRemoveAds=false}} }
+            .task { if purchases.product == nil {await purchases.load()} }
     }
 }

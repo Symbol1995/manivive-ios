@@ -31,6 +31,8 @@ import UserMessagingPlatform
     private static func adBuildAllowed() async -> Bool {
         #if DEBUG
         return configuredAppID == sampleAppID
+        #elseif targetEnvironment(simulator)
+        return false
         #else
         guard configuredAppID == releaseAppID,
               (Bundle.main.object(forInfoDictionaryKey:"ManiViveProductionAdsEnabled") as? String) == "YES" else { return false }
@@ -52,45 +54,57 @@ import UserMessagingPlatform
     private var pacing=AdPacing()
     private var started=false
     private var adult=false
-    private var pro=false
+    private weak var purchases: Purchases?
+    private var adsAllowed: Bool { purchases?.allowsAds == true }
     private var generation = UUID()
     private var verifiedAdBuild = false
+    private var freshConsent = false
     private func clearAds() {
         ready=false; rewardReady=false; interstitial=nil; rewarded=nil
     }
-    func configure(adult:Bool,pro:Bool) async {
-        self.adult=adult;self.pro=pro
+    func configure(adult:Bool, purchases:Purchases) async {
+        self.adult=adult;self.purchases=purchases
         generation=UUID()
         let attempt=generation
+        freshConsent=false
         clearAds()
-        guard adult,!pro else {return}
+        guard adult,adsAllowed else {return}
         verifiedAdBuild=false
-        guard await Self.adBuildAllowed(),generation==attempt,self.adult,!self.pro,!Task.isCancelled else {return}
+        guard await Self.adBuildAllowed(),generation==attempt,self.adult,self.adsAllowed,!Task.isCancelled else {return}
         verifiedAdBuild=true
+        UserDefaults.standard.set(0, forKey: "gad_has_consent_for_cookies")
         let params=RequestParameters()
         params.isTaggedForUnderAgeOfConsent=false
         do {
             try await ConsentInformation.shared.requestConsentInfoUpdate(with:params)
-            guard generation==attempt,self.adult,!self.pro,!Task.isCancelled else {return}
+            guard generation==attempt,self.adult,self.adsAllowed,!Task.isCancelled else {return}
+            privacyRequired=ConsentInformation.shared.privacyOptionsRequirementStatus == .required
             try await ConsentForm.loadAndPresentIfRequired(from:nil)
         } catch { return }
-        guard generation==attempt,self.adult,!self.pro,!Task.isCancelled else {return}
+        guard generation==attempt,self.adult,self.adsAllowed,!Task.isCancelled else {return}
+        freshConsent=true
         privacyRequired=ConsentInformation.shared.privacyOptionsRequirementStatus == .required
         guard ConsentInformation.shared.canRequestAds else {return}
+        enableSDKIfNeeded()
+        ready=true
+        await preload()
+    }
+    private func enableSDKIfNeeded() {
+        UserDefaults.standard.set(0, forKey: "gad_has_consent_for_cookies")
         if !started {
+            // Limited ads disable identifier-dependent features. UMP still determines lawful delivery.
             MobileAds.shared.requestConfiguration.setPublisherFirstPartyIDEnabled(false)
             MobileAds.shared.start(completionHandler:nil)
             started=true
         }
-        ready=true
-        await preload()
     }
     func privacy() async {
-        guard verifiedAdBuild else {return}
+        guard verifiedAdBuild,privacyRequired else {return}
         let attempt = generation
         clearAds()
         do { try await ConsentForm.presentPrivacyOptionsForm(from:nil) } catch {return}
-        guard generation==attempt,adult,!pro,ConsentInformation.shared.canRequestAds else {return}
+        guard generation==attempt,freshConsent,adult,adsAllowed,ConsentInformation.shared.canRequestAds else {return}
+        enableSDKIfNeeded()
         ready=true
         await preload()
     }
@@ -101,28 +115,28 @@ import UserMessagingPlatform
         return r
     }
     func preload() async {
-        guard ready,verifiedAdBuild,adult,!pro,ConsentInformation.shared.canRequestAds else { return }
+        guard ready,verifiedAdBuild,freshConsent,adult,adsAllowed,ConsentInformation.shared.canRequestAds else { return }
         let attempt=generation
         if interstitial==nil {
             let loaded=try? await InterstitialAd.load(with:Self.interstitialID,request:Self.request())
-            guard generation==attempt,ready,adult,!pro else {return}
+            guard generation==attempt,ready,freshConsent,adult,adsAllowed,ConsentInformation.shared.canRequestAds,!Task.isCancelled else {return}
             interstitial=loaded
             interstitial?.fullScreenContentDelegate=self
         }
         if rewarded==nil {
             let loaded=try? await RewardedAd.load(with:Self.rewardedID,request:Self.request())
-            guard generation==attempt,ready,adult,!pro else {return}
+            guard generation==attempt,ready,freshConsent,adult,adsAllowed,ConsentInformation.shared.canRequestAds,!Task.isCancelled else {return}
             rewarded=loaded
             rewarded?.fullScreenContentDelegate=self
         }
         rewardReady=rewarded != nil && ready
     }
     func completedDesign() {
-        guard ready,verifiedAdBuild,adult,!pro,ConsentInformation.shared.canRequestAds,pacing.recordCompletion(),let ad=interstitial else { return }
+        guard ready,verifiedAdBuild,freshConsent,adult,adsAllowed,ConsentInformation.shared.canRequestAds,pacing.recordCompletion(),let ad=interstitial else { return }
         pacing.didPresent();interstitial=nil;ad.present(from:nil)
     }
     func reward(_ earned:@escaping()->Void) {
-        guard ready,verifiedAdBuild,adult,!pro,ConsentInformation.shared.canRequestAds,let ad=rewarded else { return }
+        guard ready,verifiedAdBuild,freshConsent,adult,adsAllowed,ConsentInformation.shared.canRequestAds,let ad=rewarded else { return }
         rewarded=nil;rewardReady=false
         ad.present(from:nil,userDidEarnRewardHandler:earned)
     }

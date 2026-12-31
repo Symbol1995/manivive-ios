@@ -1,22 +1,120 @@
 import StoreKit
 import SwiftUI
+
 @MainActor final class Purchases: ObservableObject {
-    static let ids = ["com.symbol1995.manivive.pro.monthly","com.symbol1995.manivive.pro.yearly"]
-    @Published var products:[Product] = []
-    @Published var pro=false
-    @Published var status=""
-    private var updates:Task<Void,Never>?
-    init() { updates=Task { for await result in Transaction.updates { if case .verified(let transaction)=result { await transaction.finish();await refresh() } } };Task { await load();await refresh() } }
-    func load() async { do { products=try await Product.products(for:Self.ids).sorted{$0.price<$1.price} } catch { status="Subscriptions unavailable." } }
-    func refresh() async {
-        var active=false
-        for await result in Transaction.currentEntitlements {
-            if case .verified(let t)=result,Self.ids.contains(t.productID),t.revocationDate==nil { active=true }
+    static let removeAdsID = "com.symbol1995.manivive.removeads"
+    @Published private(set) var product: Product?
+    @Published private(set) var adFree = false
+    @Published private(set) var entitlementChecked = false
+    @Published private(set) var isBusy = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var status = ""
+    // Block ads while we establish ownership, reconcile a transaction or restore.
+    var allowsAds: Bool { entitlementChecked && !adFree && !isBusy }
+    private var updates: Task<Void, Never>?
+    private var refreshGeneration = UUID()
+
+    init() {
+        updates = Task { [weak self] in
+            for await result in Transaction.updates {
+                guard !Task.isCancelled else { break }
+                guard let self else { break }
+                switch result {
+                case .verified(let transaction) where transaction.productID == Self.removeAdsID:
+                    await self.refresh()
+                    await transaction.finish()
+                case .unverified(let transaction, _) where transaction.productID == Self.removeAdsID:
+                    // An unverified purchase never grants an entitlement or permits ads.
+                    self.entitlementChecked = false
+                    self.status = "Unable to verify your purchase. Try Restore purchases."
+                default: break
+                }
+            }
         }
-        pro=active
+        Task { [weak self] in
+            await self?.refresh()
+            await self?.load()
+        }
     }
-    func buy(_ p:Product) async {
-        do { if case .success(let result)=try await p.purchase(),case .verified(let t)=result { await t.finish();await refresh() } } catch { status="Purchase unavailable. Please try again." }
+
+    deinit { updates?.cancel() }
+
+    func load() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            product = try await Product.products(for: [Self.removeAdsID]).first {
+                $0.id == Self.removeAdsID && $0.type == .nonConsumable
+            }
+        } catch { product = nil }
     }
-    func restore() async { do { try await AppStore.sync();await refresh();status=pro ? "Subscription restored." : "No active subscription found." } catch { status="Unable to restore." } }
+
+    func refresh() async {
+        let attempt = UUID()
+        refreshGeneration = attempt
+        entitlementChecked = false
+        var owned = false
+        var unverified = false
+        for await result in Transaction.currentEntitlements {
+            switch result {
+            case .verified(let transaction) where transaction.productID == Self.removeAdsID:
+                if transaction.productType == .nonConsumable && transaction.revocationDate == nil {
+                    owned = true
+                }
+            case .unverified(let transaction, _) where transaction.productID == Self.removeAdsID:
+                unverified = true
+            default: break
+            }
+        }
+        guard refreshGeneration == attempt, !Task.isCancelled else { return }
+        adFree = owned
+        entitlementChecked = owned || !unverified
+        if unverified && !owned { status = "Unable to verify ownership. Try Restore purchases." }
+    }
+
+    func buy() async {
+        guard entitlementChecked, !adFree, !isBusy, let product,
+              product.id == Self.removeAdsID, product.type == .nonConsumable else { return }
+        isBusy = true
+        status = ""
+        defer { isBusy = false }
+        do {
+            switch try await product.purchase() {
+            case .success(let result):
+                switch result {
+                case .verified(let transaction)
+                    where transaction.productID == Self.removeAdsID && transaction.productType == .nonConsumable:
+                    await refresh()
+                    await transaction.finish()
+                    status = adFree ? "Advertising removed. Enjoy your studio!" : "Purchase received. Please restore if it has not appeared."
+                default:
+                    entitlementChecked = false
+                    status = "Unable to verify the purchase. Try Restore purchases."
+                }
+            case .pending:
+                status = "Purchase pending. Access updates automatically when approved."
+            case .userCancelled:
+                status = ""
+            @unknown default:
+                status = "Purchase not completed. Please try again."
+            }
+        } catch {
+            status = "Purchase unavailable. Please try again."
+        }
+    }
+
+    func restore() async {
+        guard !isBusy else { return }
+        isBusy = true
+        status = ""
+        defer { isBusy = false }
+        do {
+            try await AppStore.sync()
+            await refresh()
+            if entitlementChecked {
+                status = adFree ? "Ad-free purchase restored." : "No ad-free purchase found."
+            }
+        } catch { status = "Unable to restore. Please try again." }
+    }
 }
