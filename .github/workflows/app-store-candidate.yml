@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   upload:
-    if: ${{ github.repository == 'Symbol1995/manivive-ios' && github.ref == 'refs/heads/main' && github.actor == 'Symbol1995' && inputs.confirmation == 'UPLOAD_BUILD_ONLY' }}
+    if: ${{ github.repository == 'Symbol1995/manivive-ios' && github.ref == 'refs/heads/main' && github.actor == 'Symbol1995' && github.triggering_actor == 'Symbol1995' && github.run_attempt == 1 && inputs.confirmation == 'UPLOAD_BUILD_ONLY' }}
     runs-on: macos-26
     timeout-minutes: 45
     steps:
@@ -31,6 +31,7 @@ jobs:
           REQUESTED_BUILD: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]
           [[ "$REQUESTED_BUILD" =~ ^[1-9][0-9]{2,3}$ ]]
           (( REQUESTED_BUILD > 101 ))
           BUILD_NUMBER="$REQUESTED_BUILD"
