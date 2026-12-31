@@ -55,7 +55,10 @@ targets:
   ManiViveTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [Tests]
+    sources:
+      - path: Tests
+      - path: Config/ManiVive.storekit
+        buildPhase: resources
     dependencies:
       - target: ManiVive
     settings:
